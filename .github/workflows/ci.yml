@@ -18,3 +18,17 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm run test:run
+      # The package AS AN ADOPTER GETS IT: pack the tarball, install it into an empty folder with no npm config
+      # (no token, no workspace links), and run the installed CLI on a compliant app (0), a page with no loading
+      # boundary (1) and a non-app (3). Added 2026-12-18 after the area-2 ship audit (S5).
+      - name: Installed-package smoke test (packed tarball, clean folder)
+        run: |
+          set -euo pipefail
+          cd packages/instant-nav
+          TGZ="$PWD/$(npm pack --silent | tail -1)"
+          CLEAN="$(mktemp -d)"
+          cd "$CLEAN"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --userconfig /dev/null "$TGZ"
+          VERSION="$(node -p "require('$GITHUB_WORKSPACE/packages/instant-nav/package.json').version")"
+          node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" "$CLEAN/node_modules/@scdevbrazil/instant-nav/dist/cli.js" "$VERSION"
