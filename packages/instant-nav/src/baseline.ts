@@ -88,9 +88,11 @@ export function compare(
  */
 export function stagedAdditions(root: string): DebtEntry[] {
   const git = (spec: string) => spawnSync('git', ['show', spec], { cwd: root, encoding: 'utf8' });
-  const staged = git(`:${BASELINE_PATH}`);
+  // `./` makes the path relative to root (the app), not to git's top level: in a monorepo they differ, and without
+  // it a staged app baseline was never found, so a hand-grown one passed (2026-12-18).
+  const staged = git(`:./${BASELINE_PATH}`);
   if (staged.status !== 0) return []; // not in the index: nothing staged to judge
-  const head = git(`HEAD:${BASELINE_PATH}`);
+  const head = git(`HEAD:./${BASELINE_PATH}`);
   if (head.status !== 0) {
     // A first baseline is written by `instant-nav baseline`, not grown by hand; there is nothing to compare with.
     return [];
