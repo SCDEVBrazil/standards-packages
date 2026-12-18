@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   compare,
   readBaseline,
@@ -30,11 +30,23 @@ export interface Scan {
   denominator: { pages: number; layouts: number; sourceFiles: number; exemptions: number };
 }
 
+/**
+ * The installed next, found the way Node resolves it: <root>/node_modules/next, then each parent folder's. An
+ * npm-workspaces monorepo hoists next to the repo root, so an app in apps/<name> has none of its own.
+ */
+function findNext(root: string): string | null {
+  for (let dir = resolve(root); ; dir = dirname(dir)) {
+    const p = join(dir, 'node_modules', 'next', 'package.json');
+    if (existsSync(p)) return p;
+    if (dirname(dir) === dir) return null;
+  }
+}
+
 function nextVersion(root: string): string {
-  const p = join(root, 'node_modules', 'next', 'package.json');
-  if (!existsSync(p))
+  const p = findNext(root);
+  if (!p)
     throw new CannotMeasure(
-      `next is not installed in ${root} (no node_modules/next) — run npm install first`
+      `next is not installed in ${root} or any folder above it (no node_modules/next) — run npm install first`
     );
   const v = (JSON.parse(readFileSync(p, 'utf8')) as { version?: string }).version ?? '';
   const parts = v.split(/[.-]/).map(Number);
