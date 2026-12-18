@@ -30,6 +30,12 @@ export interface Scan {
   denominator: { pages: number; layouts: number; sourceFiles: number; exemptions: number };
 }
 
+/** A spec that calls instant() or holdNavigationResponse() in its CODE (comments do not count). */
+export function isNavigationSpec(text: string): boolean {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  return /\b(?:instant|holdNavigationResponse)\s*\(/.test(code);
+}
+
 /**
  * The installed next, found the way Node resolves it: <root>/node_modules/next, then each parent folder's. An
  * npm-workspaces monorepo hoists next to the repo root, so an app in apps/<name> has none of its own.
@@ -38,7 +44,9 @@ function findNext(root: string): string | null {
   for (let dir = resolve(root); ; dir = dirname(dir)) {
     const p = join(dir, 'node_modules', 'next', 'package.json');
     if (existsSync(p)) return p;
-    if (dirname(dir) === dir) return null;
+    // Stop at the repository root (.git: a folder, or a worktree's file). A next installed ABOVE the repo belongs to
+    // something else, and reporting its version would measure the wrong install (1.0.3).
+    if (existsSync(join(dir, '.git')) || dirname(dir) === dir) return null;
   }
 }
 
@@ -95,20 +103,21 @@ export function scan(root: string, override?: AreaConfig['mode']): Scan {
       message:
         'unstable_cache: check what it caches and that every write to that data calls revalidateTag/revalidatePath',
     })),
-    // SPEC Tests: an instant() test must have failed before its fix. The proof is a `@fails-before <commit>` line in
-    // the spec, so a reviewer can check out that commit and watch it go red.
+    // SPEC Tests + §7 step 7: a navigation test (instant(), or the hold-response test used before the SWITCH) must
+    // have failed before its fix. The proof is a `@fails-before <commit>` line in the spec, so a reviewer can check
+    // out that commit and watch it go red. The call is looked for in CODE only (comments stripped): before 1.0.3 a
+    // hold-response spec was caught only because its comments mentioned instant(), and trimming them escaped it.
     ...findSpecs(root).flatMap((file) => {
       const text = readFileSync(join(root, file), 'utf8');
       // The all-zero commit is the reference spec's placeholder, not a proof.
-      if (!/\binstant\s*\(/.test(text) || /@fails-before\s+(?!0+\b)[0-9a-f]{7,40}\b/.test(text))
-        return [];
+      if (!isNavigationSpec(text) || /@fails-before\s+(?!0+\b)[0-9a-f]{7,40}\b/.test(text)) return [];
       return [
         {
           kind: 'INSTANT_SPEC_NO_PROOF' as const,
           file,
           line: 1,
           message:
-            'this instant() spec has no `@fails-before <commit>` line — record the commit where it was red before its fix',
+            'this navigation spec (instant() or hold-response) has no `@fails-before <commit>` line — record the commit where it was red before its fix',
         },
       ];
     }),

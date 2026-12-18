@@ -143,4 +143,20 @@ describe('INSTANT_SPEC_NO_PROOF (advisory)', () => {
     });
     expect(s3.advisories.map((a) => a.kind)).toEqual(['INSTANT_SPEC_NO_PROOF']);
   });
+
+  // 1.0.3: before the SWITCH the navigation test is a hold-response spec, which never calls instant(). Before 1.0.3
+  // it was flagged only because its COMMENTS mentioned instant(); with the comments trimmed it escaped the check.
+  const hold = `import { test } from '@playwright/test';\nasync function holdNavigationResponse(page, p) { return () => 1; }\ntest('x', async ({ page }) => { await holdNavigationResponse(page, '/a'); });`;
+  it('flags a hold-response spec without a proof even with no comment mentioning instant()', () => {
+    const { s } = run({ files: base({ 'e2e/nav.spec.ts': hold }) });
+    expect(s.advisories.map((a) => a.kind)).toEqual(['INSTANT_SPEC_NO_PROOF']);
+    const { s: s2 } = run({ files: base({ 'e2e/nav.spec.ts': `// @fails-before 3ce6248\n${hold}` }) });
+    expect(s2.advisories).toEqual([]);
+  });
+
+  it('a spec that only MENTIONS instant() in a comment is not a navigation spec', () => {
+    const other = `// unlike an instant() test, this checks the footer\n/* instant(page) */\nimport { test } from '@playwright/test';\ntest('footer', async () => {});`;
+    const { s } = run({ files: base({ 'e2e/footer.spec.ts': other }) });
+    expect(s.advisories).toEqual([]);
+  });
 });

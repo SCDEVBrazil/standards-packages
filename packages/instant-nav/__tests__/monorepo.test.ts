@@ -42,6 +42,13 @@ describe('npm-workspaces monorepo (next hoisted to the repo root)', () => {
     expect(() => scan(app)).toThrow(CannotMeasure);
   });
 
+  it('stops at the repository root: a next installed ABOVE the repo is not used (1.0.3)', () => {
+    const { repo, app } = monorepo('full');
+    // The "repo" is now apps/ (it has .git); next sits one level above it, outside the repo.
+    mkdirSync(join(repo, 'apps', '.git'));
+    expect(() => scan(app)).toThrow(CannotMeasure);
+  });
+
   it('--staged-baseline reads the app baseline when git\'s root is the repo, not the app', async () => {
     const { repo, app } = monorepo('ratchet', { 'src/app/a/page.tsx': WIDE });
     expect(await runCommand('baseline', ['--root', app], () => {})).toBe(0);
