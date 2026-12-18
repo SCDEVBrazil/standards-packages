@@ -29,6 +29,6 @@ jobs:
           CLEAN="$(mktemp -d)"
           cd "$CLEAN"
           npm init -y >/dev/null
-          npm install --no-audit --no-fund --userconfig /dev/null "$TGZ"
+          npm install --no-audit --no-fund --ignore-scripts --userconfig /dev/null "$TGZ"
           VERSION="$(node -p "require('$GITHUB_WORKSPACE/packages/instant-nav/package.json').version")"
           node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" "$CLEAN/node_modules/@scdevbrazil/instant-nav/dist/cli.js" "$VERSION"
