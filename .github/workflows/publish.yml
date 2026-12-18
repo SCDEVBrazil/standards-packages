@@ -31,21 +31,26 @@ jobs:
         working-directory: packages/${{ inputs.package }}
         run: npm publish --provenance --access public
       # Prove the PUBLISHED version works as an adopter installs it (added 2026-12-18, area-2 ship audit S5).
-      # The registry can take a minute to serve a new version, so wait for it; then install it from npm into an
-      # empty folder with no npm config, check its provenance attestation, and run the installed CLI.
+      # The registry can take a minute to serve a new version, so wait for it (5 min, then fail); install it from npm
+      # into an empty folder with no npm config; require its SLSA provenance (npm audit signatures alone does not fail
+      # on a MISSING attestation, audit 2026-12-18); then run the installed CLI.
       - name: Installed-package smoke test (from npm, clean folder)
         if: inputs.package == 'instant-nav'
         run: |
           set -euo pipefail
           NAME="$(node -p "require('./packages/instant-nav/package.json').name")"
           VERSION="$(node -p "require('./packages/instant-nav/package.json').version")"
+          FOUND=""
           for i in $(seq 1 20); do
-            if npm view "$NAME@$VERSION" version --prefer-online >/dev/null 2>&1; then break; fi
+            if npm view "$NAME@$VERSION" version --prefer-online >/dev/null 2>&1; then FOUND=1; break; fi
             echo "waiting for $NAME@$VERSION on the registry ($i/20)"; sleep 15
           done
+          [ -n "$FOUND" ] || { echo "::error::$NAME@$VERSION is not on the registry after 5 minutes"; exit 1; }
+          PROV="$(npm view "$NAME@$VERSION" dist.attestations.provenance.predicateType --prefer-online)"
+          [ "$PROV" = "https://slsa.dev/provenance/v1" ] || { echo "::error::$NAME@$VERSION has no SLSA provenance (got: ${PROV:-none})"; exit 1; }
           CLEAN="$(mktemp -d)"
           cd "$CLEAN"
           npm init -y >/dev/null
-          npm install --no-audit --no-fund --prefer-online --userconfig /dev/null "$NAME@$VERSION"
+          npm install --no-audit --no-fund --ignore-scripts --prefer-online --userconfig /dev/null "$NAME@$VERSION"
           npm audit signatures
           node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" "$CLEAN/node_modules/$NAME/dist/cli.js" "$VERSION"
