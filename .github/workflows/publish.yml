@@ -30,3 +30,22 @@ jobs:
       - name: Publish
         working-directory: packages/${{ inputs.package }}
         run: npm publish --provenance --access public
+      # Prove the PUBLISHED version works as an adopter installs it (added 2026-12-18, area-2 ship audit S5).
+      # The registry can take a minute to serve a new version, so wait for it; then install it from npm into an
+      # empty folder with no npm config, check its provenance attestation, and run the installed CLI.
+      - name: Installed-package smoke test (from npm, clean folder)
+        if: inputs.package == 'instant-nav'
+        run: |
+          set -euo pipefail
+          NAME="$(node -p "require('./packages/instant-nav/package.json').name")"
+          VERSION="$(node -p "require('./packages/instant-nav/package.json').version")"
+          for i in $(seq 1 20); do
+            if npm view "$NAME@$VERSION" version --prefer-online >/dev/null 2>&1; then break; fi
+            echo "waiting for $NAME@$VERSION on the registry ($i/20)"; sleep 15
+          done
+          CLEAN="$(mktemp -d)"
+          cd "$CLEAN"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --prefer-online --userconfig /dev/null "$NAME@$VERSION"
+          npm audit signatures
+          node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" "$CLEAN/node_modules/$NAME/dist/cli.js" "$VERSION"
