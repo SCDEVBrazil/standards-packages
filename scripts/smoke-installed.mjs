@@ -55,6 +55,9 @@ const cases = [
   {
     name: 'page without a loading boundary fails',
     want: 1,
+    // A crash also exits 1 in Node, so exit 1 alone would pass a CLI that throws on exactly the pages it exists to
+    // flag (audit 2026-12-18). Require the finding itself, naming the page.
+    mustSay: /LOADING_MISSING\s+src\/app\/slow\/page\.tsx/,
     root: app({ 'src/app/layout.tsx': LAYOUT, 'src/app/page.tsx': PAGE, 'src/app/slow/page.tsx': AWAITS }),
   },
   { name: 'not an app is cannot-measure', want: 3, root: app({}) },
@@ -62,9 +65,13 @@ const cases = [
 let bad = 0;
 for (const c of cases) {
   const r = run(['check', '--root', c.root], c.root);
-  const ok = r.status === c.want;
+  // No case may end in a stack trace: that is the CLI crashing, not measuring.
+  const crashed = /^\s+at\s/m.test(r.stderr || '');
+  const said = c.mustSay ? c.mustSay.test(`${r.stdout}${r.stderr}`) : true;
+  const ok = r.status === c.want && !crashed && said;
   if (!ok) bad++;
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${c.name}: exit ${r.status} (want ${c.want})${ok ? '' : `\n${r.stdout}${r.stderr}`}`);
+  const why = `${crashed ? ' — CRASHED (stack trace)' : ''}${said ? '' : ' — the expected finding was not reported'}`;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${c.name}: exit ${r.status} (want ${c.want})${why}${ok ? '' : `\n${r.stdout}${r.stderr}`}`);
   rmSync(c.root, { recursive: true, force: true });
 }
 process.exit(bad ? 1 : 0);
