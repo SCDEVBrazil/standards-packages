@@ -79,7 +79,7 @@ export function scan(root: string, override?: AreaConfig['mode']): Scan {
   const version = nextVersion(root);
   const routes = findRoutes(root, config.minRoutes);
   const parsed = new Map<string, ParsedFile>();
-  for (const f of [...routes.pages, ...routes.layouts, ...routes.defaults])
+  for (const f of [...routes.pages, ...routes.layouts, ...routes.defaults, ...routes.loadings])
     parsed.set(f, parseFile(root, f));
   const cfgFile = ['next.config.ts', 'next.config.mjs', 'next.config.js'].find((f) =>
     existsSync(join(root, f))

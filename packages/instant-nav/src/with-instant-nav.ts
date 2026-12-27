@@ -5,8 +5,9 @@
 interface NextConfigLike {
   cacheComponents?: boolean;
   partialPrefetching?: boolean;
-  experimental?: Record<string, unknown>;
-  [key: string]: unknown;
+  // `object`, not Record<string, unknown>: Next's own NextConfig is an interface without an index signature, and a
+  // Record here made every normal typed config fail with TS2769 (found by the WMS, 1.0.4).
+  experimental?: object;
 }
 
 type ConfigFn<T> = (phase: string, ctx: { defaultConfig: T }) => T | Promise<T>;

@@ -245,6 +245,18 @@ export function shellFacts(p: ParsedFile): ShellFacts {
   return facts;
 }
 
+/** Any element in the file carries `data-shell` (used for loading files, which paint as a whole). */
+export function hasShellMarker(p: ParsedFile): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    const o = opening(n);
+    if (o && hasShellAttr(o)) found = true;
+    if (!found) ts.forEachChild(n, visit);
+  };
+  visit(p.sf);
+  return found;
+}
+
 /** The JSX expressions the component returns (an arrow's expression body, or each `return`). */
 function returnedRoots(fn: ts.FunctionLikeDeclaration): ts.Expression[] {
   if (!fn.body) return [];

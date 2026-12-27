@@ -6,7 +6,7 @@ import type { AreaConfig, Finding } from '../types';
 export interface RuleContext {
   config: AreaConfig;
   routes: RouteFiles;
-  /** Parsed pages and layouts, keyed by project-relative path. */
+  /** Parsed pages, layouts, defaults and loading files, keyed by project-relative path. */
   parsed: Map<string, ParsedFile>;
   /** The parsed next.config, when one exists. */
   nextConfig: ParsedFile | null;
