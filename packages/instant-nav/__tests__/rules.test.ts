@@ -122,6 +122,37 @@ export default Page;`;
   });
 });
 
+describe('SHELL_AWAITS', () => {
+  const page = (body: string, sig = '') => `import { Suspense } from 'react';
+export default async function Page(${sig}) { ${body} return (<main><h1 data-shell>Orders</h1><Suspense fallback={null}><Orders /></Suspense></main>); }`;
+  const awaiting = page('const q = await searchParams;', '{ searchParams }');
+  const on = { switch: true };
+  const loading = (h1: string) => `export default function Loading() { return <main>${h1}</main>; }`;
+  it('fires when a marked page awaits searchParams above its return (the WMS Orders case)', () => {
+    expect(rules({ area: on, files: base({ 'src/app/a/page.tsx': awaiting }) })).toEqual(['SHELL_AWAITS']);
+  });
+  it('an unmarked loading.tsx does not satisfy it; one with data-shell does, also from a parent segment', () => {
+    const f = (at: string, h1: string) => base({ 'src/app/a/b/page.tsx': awaiting, [at]: loading(h1) });
+    expect(rules({ area: on, files: f('src/app/a/b/loading.tsx', '<h1>Orders</h1>') })).toEqual(['SHELL_AWAITS']);
+    expect(rules({ area: on, files: f('src/app/a/b/loading.tsx', '<h1 data-shell>Orders</h1>') })).toEqual([]);
+    expect(rules({ area: on, files: f('src/app/a/loading.tsx', '<h1 data-shell>Orders</h1>') })).toEqual([]);
+  });
+  it('the NEAREST loading file decides, because it is the one that paints', () => {
+    const files = base({
+      'src/app/a/b/page.tsx': awaiting,
+      'src/app/a/b/loading.tsx': loading('<p>…</p>'),
+      'src/app/a/loading.tsx': loading('<h1 data-shell>Orders</h1>'),
+    });
+    expect(rules({ area: on, files })).toEqual(['SHELL_AWAITS']);
+  });
+  it('is quiet before the SWITCH, when the await is inside a child, and when the page has no shell of its own', () => {
+    expect(rules({ files: base({ 'src/app/a/page.tsx': awaiting }) })).toEqual([]);
+    expect(rules({ area: on, files: base({ 'src/app/a/page.tsx': GOOD_PAGE }) })).toEqual([]);
+    const plain = 'export default async function Page({ params }) { const { id } = await params; return <p>{id}</p>; }';
+    expect(rules({ area: on, files: base({ 'src/app/a/page.tsx': plain }) })).toEqual([]);
+  });
+});
+
 describe('INSTANT_FALSE_UNLISTED', () => {
   const p = `export const instant = false;\nexport default function Page() { return <p>x</p>; }`;
   it('fires without an exemption, not with a reasoned one', () => {

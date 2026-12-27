@@ -11,6 +11,8 @@ export interface RouteFiles {
   defaults: string[];
   /** Directories that contain a loading file, relative to the project root. */
   loadingDirs: Set<string>;
+  /** The loading files themselves. */
+  loadings: string[];
 }
 
 const EXT = /\.(tsx|ts|jsx|js)$/;
@@ -30,7 +32,7 @@ export function findRoutes(root: string, minRoutes: number): RouteFiles {
   );
   if (!appDir)
     throw new CannotMeasure(`no src/app or app directory in ${root} — not an App Router project`);
-  const out: RouteFiles = { appDir, pages: [], layouts: [], defaults: [], loadingDirs: new Set() };
+  const out: RouteFiles = { appDir, pages: [], layouts: [], defaults: [], loadingDirs: new Set(), loadings: [] };
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
@@ -44,11 +46,14 @@ export function findRoutes(root: string, minRoutes: number): RouteFiles {
       if (kind === 'page') out.pages.push(r);
       else if (kind === 'layout') out.layouts.push(r);
       else if (kind === 'default') out.defaults.push(r);
-      else out.loadingDirs.add(rel(root, dir));
+      else {
+        out.loadingDirs.add(rel(root, dir));
+        out.loadings.push(r);
+      }
     }
   };
   walk(join(root, appDir));
-  for (const list of [out.pages, out.layouts, out.defaults]) list.sort();
+  for (const list of [out.pages, out.layouts, out.defaults, out.loadings]) list.sort();
   if (out.pages.length < minRoutes) {
     throw new CannotMeasure(
       `found ${out.pages.length} pages under ${appDir}, fewer than the declared minRoutes ${minRoutes} — the walk is ` +
