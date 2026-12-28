@@ -43,10 +43,43 @@ function mentions(n: ts.Node, names: Set<string>): boolean {
   return hit;
 }
 
+/** The last name of a call that refuses somebody: `requireStaff`, `assertOwner`, `auth.protect`. */
+const ACCESS_CHECK = /^(require|assert|ensure|verify|authorize|protect|deny)([A-Z]|$)/;
+const LEAVES = new Set(['redirect', 'permanentRedirect', 'notFound', 'forbidden', 'unauthorized']);
+
+/** The statement can end the function (return, throw, redirect(), notFound()); nested functions are not entered. */
+function canLeave(st: ts.Statement): boolean {
+  let hit = false;
+  const visit = (n: ts.Node): void => {
+    if (hit || ts.isFunctionLike(n)) return;
+    if (
+      ts.isReturnStatement(n) ||
+      ts.isThrowStatement(n) ||
+      (ts.isCallExpression(n) && LEAVES.has(calleeRoot(n)))
+    )
+      hit = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(st);
+  return hit;
+}
+
+/**
+ * What stands after this statement must stay after it: an await whose result nobody takes (a check, a write), a call
+ * named as an access check, or a statement that can end the function.
+ */
+function mustFinishFirst(st: ts.Statement, aw: ts.AwaitExpression | null, root: string): boolean {
+  if (!aw) return canLeave(st);
+  return ts.isExpressionStatement(st) || ACCESS_CHECK.test(root.split('.').pop()!);
+}
+
 /**
  * WATERFALL? (SPEC P3.1): two awaits in a row where the second does not use anything the first produced — they
  * probably could run in parallel. ADVISORY ONLY: the WMS detector was wrong 6 times out of 7, so a human decides
  * (Promise.all, or separate Suspense regions). One advisory per function, at the first independent pair.
+ *
+ * Never across an access check (1.0.5): a read that runs beside the check sends its data to people the check then
+ * refuses. See mustFinishFirst.
  */
 export function waterfalls(files: ParsedFile[]): Advisory[] {
   const out: Advisory[] = [];
@@ -58,9 +91,10 @@ export function waterfalls(files: ParsedFile[]): Advisory[] {
         let prev: { root: string; line: number } | null = null;
         for (const st of stmts) {
           const aw = awaitedOf(st);
-          if (aw) {
-            const root = calleeRoot(aw.expression);
-            const request = REQUEST_AWAITS.has(root);
+          const root = aw ? calleeRoot(aw.expression) : '';
+          const request = REQUEST_AWAITS.has(root);
+          if (!request && mustFinishFirst(st, aw, root)) prev = null;
+          else if (aw) {
             if (prev && !request && !mentions(aw.expression, seen)) {
               out.push({
                 kind: 'WATERFALL?',
