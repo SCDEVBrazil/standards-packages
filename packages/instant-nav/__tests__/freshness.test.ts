@@ -126,6 +126,52 @@ describe('WATERFALL? (advisory, never blocking)', () => {
     const { s } = run({ files: base({ 'src/lib/load.ts': lib }) });
     expect(s.advisories.map((a) => a.file)).toEqual(['src/lib/load.ts']);
   });
+
+  // 1.0.5: the hint advised running a read beside an access check. A read beside the check sends the data to
+  // people the check then refuses, so whatever stands behind a check or an ordered step is no waterfall.
+  const helper = (body: string) =>
+    run({ files: base({ 'src/lib/load.ts': `export async function load() { ${body} }` }) }).s
+      .advisories;
+  it.each([
+    ['a bare check', 'await requireStaffPage(); return await listOrders();'],
+    [
+      'a bare check, then a const',
+      'await requireStaffPage(); const o = await listOrders(); return o;',
+    ],
+    ['a check on an object', 'await auth.protect(); const o = await listOrders(); return o;'],
+    [
+      'a named check with its result kept',
+      'const access = await requireStaff(); const o = await listOrders(); return [access, o];',
+    ],
+    [
+      'a result that can end the function',
+      'const a = await currentActor(); if (!a) return null; const o = await listOrders(); return o;',
+    ],
+    [
+      'a result that can redirect',
+      "const a = await currentActor(); if (!a) redirect('/x'); const o = await listOrders(); return o;",
+    ],
+    [
+      'a check after a read',
+      'const s = await getSettings(); await requireStaffPage(); const o = await listOrders(); return [s, o];',
+    ],
+    ['an ordered write', 'await saveOrder(); const o = await listOrders(); return o;'],
+  ])('never advises to run a read beside %s', (_name, body) => {
+    expect(helper(body)).toEqual([]);
+  });
+  it('still finds two independent reads behind a check, and names the reads', () => {
+    const found = helper(
+      'await requireStaffPage(); const a = await listOrders(); const b = await listCarriers(); return [a, b];'
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]!.message).toMatch(/listCarriers does not use the result of await listOrders/);
+  });
+  it('an early return inside a callback is not a way out of the function', () => {
+    const found = helper(
+      'const a = await listOrders(); const ids = a.map((x) => { return x.id; }); const b = await listCarriers(); return [ids, b];'
+    );
+    expect(found).toHaveLength(1);
+  });
 });
 
 describe('INSTANT_SPEC_NO_PROOF (advisory)', () => {
@@ -150,7 +196,9 @@ describe('INSTANT_SPEC_NO_PROOF (advisory)', () => {
   it('flags a hold-response spec without a proof even with no comment mentioning instant()', () => {
     const { s } = run({ files: base({ 'e2e/nav.spec.ts': hold }) });
     expect(s.advisories.map((a) => a.kind)).toEqual(['INSTANT_SPEC_NO_PROOF']);
-    const { s: s2 } = run({ files: base({ 'e2e/nav.spec.ts': `// @fails-before 3ce6248\n${hold}` }) });
+    const { s: s2 } = run({
+      files: base({ 'e2e/nav.spec.ts': `// @fails-before 3ce6248\n${hold}` }),
+    });
     expect(s2.advisories).toEqual([]);
   });
 
