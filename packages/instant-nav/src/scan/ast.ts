@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import ts from 'typescript';
 import { CannotMeasure } from '../exit-codes';
 
@@ -9,6 +9,8 @@ export interface ParsedFile {
   sf: ts.SourceFile;
   /** The default-exported component, or null when the file has none the parser can name. */
   component: ts.FunctionLikeDeclaration | null;
+  /** Why `component` is null. Every rule finds nothing in such a file, so for a route file it is no pass. */
+  unread: { line: number; why: string } | null;
   /** Every `await` inside the component itself (not inside nested functions), with its callee root. */
   awaits: { root: string; line: number }[];
   /** `"use cache…"` directives at file level or at the top of the component. */
@@ -29,9 +31,10 @@ export const lineOf = (sf: ts.SourceFile, node: ts.Node): number =>
 
 /**
  * Parses a file with the TypeScript compiler (never a regex: strings and comments cannot fool it).
+ * @param wrappers functions to look through, as `<module>#<export>` (AreaConfig.wrappers)
  * @throws CannotMeasure on a syntax error, naming the file and line — a file the parser cannot read is not a pass
  */
-export function parseFile(root: string, file: string): ParsedFile {
+export function parseFile(root: string, file: string, wrappers: readonly string[] = []): ParsedFile {
   let text: string;
   try {
     text = readFileSync(join(root, file), 'utf8');
@@ -53,11 +56,13 @@ export function parseFile(root: string, file: string): ParsedFile {
       `${file}:${line} does not parse: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`
     );
   }
-  const component = defaultComponent(sf);
+  const found = defaultComponent(sf, file, wrappers);
+  const component = 'why' in found ? null : found;
   return {
     file,
     sf,
     component,
+    unread: 'why' in found ? found : null,
     awaits: component ? awaitsIn(sf, component) : [],
     directives: directivesOf(sf, component),
     segmentExports: segmentExports(sf),
@@ -67,37 +72,110 @@ export function parseFile(root: string, file: string): ParsedFile {
 const hasModifier = (n: ts.Node, k: ts.SyntaxKind): boolean =>
   ts.canHaveModifiers(n) ? (ts.getModifiers(n) ?? []).some((m) => m.kind === k) : false;
 
-/** `export default function X`, `export default async () => …`, or `export default X` naming a local function. */
-function defaultComponent(sf: ts.SourceFile): ts.FunctionLikeDeclaration | null {
-  const locals = new Map<string, ts.FunctionLikeDeclaration>();
-  let named: string | null = null;
-  let direct: ts.FunctionLikeDeclaration | null = null;
+/**
+ * The component a file exports by default: `export default function X`, `export default async () => …`,
+ * `export default X` and `export { X as default }` naming a local function, and any of these inside a call to a
+ * listed wrapper. Anything else is reported with its line and reason, never guessed: a component that is not found
+ * looks to every rule like one without a fault.
+ */
+function defaultComponent(
+  sf: ts.SourceFile,
+  file: string,
+  wrappers: readonly string[]
+): ts.FunctionLikeDeclaration | { line: number; why: string } {
+  const locals = new Map<string, ts.FunctionDeclaration | ts.Expression>();
+  /** local name → what it was imported as, `<module>#<export>` (`#*` for a namespace) */
+  const imported = new Map<string, { module: string; name: string }>();
+  let exported: ts.FunctionDeclaration | ts.Expression | null = null;
+  let other: { line: number; why: string } | null = null;
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st)) {
       if (
         hasModifier(st, ts.SyntaxKind.ExportKeyword) &&
         hasModifier(st, ts.SyntaxKind.DefaultKeyword)
       )
-        direct = st;
+        exported = st;
       else if (st.name) locals.set(st.name.text, st);
     } else if (ts.isVariableStatement(st)) {
-      for (const d of st.declarationList.declarations) {
-        const init = d.initializer && unwrap(d.initializer);
-        if (
-          ts.isIdentifier(d.name) &&
-          init &&
-          (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
-        ) {
-          locals.set(d.name.text, init);
-        }
-      }
+      for (const d of st.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && d.initializer) locals.set(d.name.text, d.initializer);
     } else if (ts.isExportAssignment(st) && !st.isExportEquals) {
-      const e = unwrap(st.expression);
-      if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) direct = e;
-      else if (ts.isIdentifier(e)) named = e.text;
+      exported = st.expression;
+    } else if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      const e = st.exportClause.elements.find((x) => x.name.text === 'default');
+      if (!e) continue;
+      if (st.moduleSpecifier)
+        other = { line: lineOf(sf, e), why: 'its component is re-exported from another file' };
+      else if (ts.isIdentifier(e.propertyName ?? e.name))
+        exported = (e.propertyName ?? e.name) as ts.Identifier;
+    } else if (ts.isClassDeclaration(st) && hasModifier(st, ts.SyntaxKind.DefaultKeyword)) {
+      other = { line: lineOf(sf, st), why: 'its component is a class' };
+    } else if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
+      const from = st.moduleSpecifier.text;
+      // A relative import is compared by its path in the project, so one entry covers every folder depth.
+      const module = /^\.\.?\//.test(from)
+        ? posix.join(posix.dirname(file), from).replace(/\.[cm]?[jt]sx?$/, '')
+        : from;
+      const { name, namedBindings: b } = st.importClause ?? {};
+      if (name) imported.set(name.text, { module, name: 'default' });
+      if (b && ts.isNamespaceImport(b)) imported.set(b.name.text, { module, name: '*' });
+      if (b && ts.isNamedImports(b))
+        for (const x of b.elements)
+          imported.set(x.name.text, { module, name: (x.propertyName ?? x.name).text });
     }
   }
-  return direct ?? (named ? (locals.get(named) ?? null) : null);
+  if (!exported) return other ?? { line: 1, why: 'it has no default export' };
+
+  const isListed = (callee: ts.Expression): boolean => {
+    const c = unwrap(callee);
+    const member = ts.isPropertyAccessExpression(c) ? c.name.text : null;
+    const root = ts.isPropertyAccessExpression(c) ? unwrap(c.expression) : c;
+    if (!ts.isIdentifier(root) || locals.has(root.text)) return false;
+    const i = imported.get(root.text);
+    if (!i || (i.name === '*') !== (member !== null)) return false;
+    return wrappers.includes(`${i.module}#${member ?? i.name}`);
+  };
+  const seen = new Set<ts.Node>();
+  const resolve = (
+    node: ts.FunctionDeclaration | ts.Expression
+  ): ts.FunctionLikeDeclaration | { line: number; why: string } => {
+    const n = ts.isFunctionDeclaration(node) ? node : unwrap(node);
+    const no = (why: string) => ({ line: lineOf(sf, n), why });
+    if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n)) return n;
+    if (seen.has(n)) return no('its component refers to itself');
+    seen.add(n);
+    if (ts.isIdentifier(n)) {
+      const local = locals.get(n.text);
+      if (local) return resolve(local);
+      return no(
+        imported.has(n.text)
+          ? `its component ${n.text} is imported from another file`
+          : `its component ${n.text} is not a function of this file`
+      );
+    }
+    if (ts.isCallExpression(n)) {
+      const name = n.expression.getText(sf).replace(/\s+/g, ' ').slice(0, 60);
+      if (!isListed(n.expression))
+        return no(`its component is wrapped in ${name}(), which is not in the wrappers list`);
+      // Only an argument that is a component can be one: options, texts and numbers are passed over.
+      const candidates = n.arguments.filter((a) => {
+        const x = unwrap(a);
+        if (ts.isIdentifier(x)) {
+          const l = locals.get(x.text);
+          const v = l && !ts.isFunctionDeclaration(l) ? unwrap(l) : l;
+          return v
+            ? ts.isFunctionLike(v) || ts.isCallExpression(v) || ts.isIdentifier(v)
+            : x.text !== 'undefined';
+        }
+        return ts.isFunctionLike(x) || ts.isCallExpression(x) || ts.isSpreadElement(x);
+      });
+      if (candidates.length !== 1)
+        return no(`${name}() is given ${candidates.length || 'no'} arguments that could be the component`);
+      return resolve(candidates[0]!);
+    }
+    return no('its default export is not a function the check can read');
+  };
+  return resolve(exported);
 }
 
 /** Strips parentheses, `as`, `satisfies` and non-null assertions around an expression. */
