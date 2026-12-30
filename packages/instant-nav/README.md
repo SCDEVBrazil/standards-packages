@@ -4,8 +4,6 @@ Dev tooling for the **perf-instant-nav** standard: in a signed-in Next.js app, e
 (the frame) at once, and the data streams in behind it. The standard itself lives in the SCDEV workspace
 (`standards/areas/perf-instant-nav/SPEC.md`).
 
-> Nothing here certifies a project yet.
-
 ```bash
 npm i -D @scdevbrazil/instant-nav     # public npm, from 1.0.0
 npx instant-nav check
