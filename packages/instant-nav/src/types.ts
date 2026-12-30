@@ -49,6 +49,11 @@ export interface AreaConfig {
   switch: boolean;
   /** Positive control: fewer routes found than this ⇒ exit 3 (SPEC P6.1). */
   minRoutes: number;
+  /**
+   * Functions a route file may be wrapped in, as `<module>#<export>`. The check looks through a call to one of them at
+   * the component it is given; a route file wrapped in anything else is CANNOT MEASURE.
+   */
+  wrappers: string[];
   exemptions: Exemptions;
 }
 

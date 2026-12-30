@@ -16,7 +16,7 @@ import { relativeImports } from './scan/imports';
 import { freshness, unstableCacheAudit } from './rules/freshness';
 import { waterfalls } from './rules/waterfall';
 import { findRoutes, findSourceFiles, findSpecs } from './scan/routes';
-import { BASELINE_PATH, type Advisory, type AreaConfig, type Finding } from './types';
+import { AREA, BASELINE_PATH, type Advisory, type AreaConfig, type Finding } from './types';
 
 /** The feature floor (SPEC §5): partial prefetching first shipped in Next 16.3. */
 const NEXT_FLOOR = [16, 3, 0] as const;
@@ -81,7 +81,18 @@ export function scan(root: string, override?: AreaConfig['mode']): Scan {
   const routes = findRoutes(root, config.minRoutes);
   const parsed = new Map<string, ParsedFile>();
   for (const f of [...routes.pages, ...routes.layouts, ...routes.defaults, ...routes.loadings])
-    parsed.set(f, parseFile(root, f));
+    parsed.set(f, parseFile(root, f, config.wrappers));
+  // A route file whose component was not found gives every rule nothing to look at: that is no pass (1.0.7).
+  const unread = [...routes.pages, ...routes.layouts, ...routes.defaults].flatMap((f) => {
+    const u = parsed.get(f)!.unread;
+    return u ? [`${f}:${u.line} cannot be read: ${u.why}`] : [];
+  });
+  if (unread.length) {
+    throw new CannotMeasure(
+      `${unread.join('\n')}\nwrite the component in the route file itself, or, for a wrapper that renders the component it is given, ` +
+        `add "<module>#<export>" to areas["${AREA}"].wrappers in standards.json`
+    );
+  }
   const cfgFile = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'].find((f) =>
     existsSync(join(root, f))
   );

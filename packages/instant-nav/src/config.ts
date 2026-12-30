@@ -56,6 +56,15 @@ export function loadConfig(root: string): AreaConfig {
       `areas["${AREA}"].minRoutes must be a positive integer — it is the positive control (SPEC P6.1)`
     );
   }
+  const wrappers = a.wrappers ?? [];
+  if (
+    !Array.isArray(wrappers) ||
+    !wrappers.every((w): w is string => typeof w === 'string' && /^[^#\s]+#[\w$]+$/.test(w))
+  ) {
+    throw new CannotMeasure(
+      `areas["${AREA}"].wrappers must be a list of "<module>#<export>", e.g. "@/lib/access#page"`
+    );
+  }
   const ex = (a.exemptions ?? {}) as Record<string, unknown>;
   const cached: Exemptions['cachedLayouts'] = {};
   for (const [k, row] of Object.entries((ex.cachedLayouts ?? {}) as Record<string, unknown>)) {
@@ -83,6 +92,7 @@ export function loadConfig(root: string): AreaConfig {
     mode,
     switch: a.switch === true,
     minRoutes: a.minRoutes as number,
+    wrappers,
     exemptions: {
       layoutAwaits: stringMap(ex.layoutAwaits, 'exemptions.layoutAwaits'),
       instantFalse: stringMap(ex.instantFalse, 'exemptions.instantFalse'),
