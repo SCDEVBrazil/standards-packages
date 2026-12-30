@@ -1,6 +1,16 @@
 # Publishes one package to npm with provenance via npm trusted publishing (no token).
 # The trusted publisher on npmjs.com must name: org SCDEVBrazil, repo standards-packages,
 # workflow file publish.yml. Run by hand: Actions -> publish -> Run workflow.
+#
+# Three jobs, so that no code of others runs beside the right to publish:
+#   pack     installs, tests, builds and packs. No right to publish.
+#   publish  may publish (id-token: write). Installs nothing: it takes the packed file and sends it to npm.
+#   verify   waits for npm, checks the proof of origin and installs the package as an adopter does. No right to publish.
+# What this does not stop: a poisoned build tool can still change the code in dist/ while it is built.
+# If only `verify` failed, the package IS published: use "Re-run failed jobs", which does not publish again.
+#
+# npm is not installed separately: this exact Node brings npm 11.21.3 (trusted publishing needs 11.5.1 or newer).
+# To change it, change NODE and NPM together.
 name: publish
 on:
   workflow_dispatch:
@@ -9,48 +19,133 @@ on:
         description: Package folder under packages/
         required: true
         default: instant-nav
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
+concurrency:
+  group: publish
+  cancel-in-progress: false
+env:
+  NODE: 24.24.0
+  NPM: 11.21.3
+  PACKAGE: ${{ inputs.package }}
+defaults:
+  run:
+    shell: bash
 jobs:
-  publish:
+  pack:
+    # Publish only what is merged. From another branch this job is skipped, and the two jobs that need it as well.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@latest
-      - run: npm --version
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE }}
+          package-manager-cache: false
+      - name: Require a plain folder name
+        run: |
+          [[ "$PACKAGE" =~ ^[a-z0-9-]+$ && -f "packages/$PACKAGE/package.json" ]] || { echo "::error::no such package"; exit 1; }
       - run: npm ci
       - run: npm run lint
       - run: npm run build
       - run: npm run test:run
-      - name: Publish
-        working-directory: packages/${{ inputs.package }}
-        run: npm publish --provenance --access public
-      # Prove the PUBLISHED version works as an adopter installs it (added 2026-12-18, area-2 ship audit S5).
-      # The registry can take a minute to serve a new version, so wait for it (5 min, then fail); install it from npm
-      # into an empty folder with no npm config; require its SLSA provenance (npm audit signatures alone does not fail
-      # on a MISSING attestation, audit 2026-12-18); then run the installed CLI.
-      - name: Installed-package smoke test (from npm, clean folder)
-        if: inputs.package == 'instant-nav'
+      - name: Pack
+        run: |
+          mkdir "$RUNNER_TEMP/packed"
+          cd "packages/$PACKAGE"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packed"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      sha512: ${{ steps.check.outputs.sha512 }}
+    steps:
+      # One file of the repository, to compare with. Nothing here is installed or run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/${{ inputs.package }}/package.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE }}
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed
+      # The first job ran code of others, so its file is not trusted blindly: its package.json (name, version,
+      # dependencies, scripts) must be the one of this commit, byte for byte, and beside it there may be only dist/,
+      # LICENSE and README.md. A binding.gyp, for example, would make npm run an install script nobody wrote down.
+      - name: Check the packed file and the npm version
+        id: check
         run: |
           set -euo pipefail
-          NAME="$(node -p "require('./packages/instant-nav/package.json').name")"
-          VERSION="$(node -p "require('./packages/instant-nav/package.json').version")"
-          FOUND=""
-          for i in $(seq 1 20); do
-            if npm view "$NAME@$VERSION" version --prefer-online >/dev/null 2>&1; then FOUND=1; break; fi
-            echo "waiting for $NAME@$VERSION on the registry ($i/20)"; sleep 15
-          done
-          [ -n "$FOUND" ] || { echo "::error::$NAME@$VERSION is not on the registry after 5 minutes"; exit 1; }
-          PROV="$(npm view "$NAME@$VERSION" dist.attestations.provenance.predicateType --prefer-online)"
-          [ "$PROV" = "https://slsa.dev/provenance/v1" ] || { echo "::error::$NAME@$VERSION has no SLSA provenance (got: ${PROV:-none})"; exit 1; }
+          [ "$(npm --version)" = "$NPM" ] || { echo "::error::npm $(npm --version), expected $NPM"; exit 1; }
+          files=("$RUNNER_TEMP"/packed/*)
+          [ "${#files[@]}" = 1 ] && [ -f "${files[0]}" ] || { echo "::error::expected one packed file"; exit 1; }
+          mv "${files[0]}" "$RUNNER_TEMP/package.tgz"
+          list="$(tar -tzf "$RUNNER_TEMP/package.tgz")"
+          if grep -vE '^package/(package\.json|LICENSE|README\.md|dist/[A-Za-z0-9._/-]+)$' <<<"$list" || grep -F '..' <<<"$list"; then
+            echo "::error::the packed file holds something unexpected"; exit 1
+          fi
+          tar -xOzf "$RUNNER_TEMP/package.tgz" package/package.json | cmp - "packages/$PACKAGE/package.json"
+          echo "sha512=$(sha512sum "$RUNNER_TEMP/package.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        working-directory: ${{ runner.temp }}
+        run: npm publish ./package.tgz --ignore-scripts --provenance --access public
+
+  # Prove the PUBLISHED version works as an adopter installs it (added 2026-12-18, area-2 ship audit S5).
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE }}
+          package-manager-cache: false
+      - name: Read name and version
+        run: |
+          echo "NAME=$(node -p "require('./packages/$PACKAGE/package.json').name")" >> "$GITHUB_ENV"
+          echo "VERSION=$(node -p "require('./packages/$PACKAGE/package.json').version")" >> "$GITHUB_ENV"
+      # npm serves the version first and the proof of origin later (about a minute on 2026-12-30): wait for both, then
+      # judge. Exit 1 = the proof does not fit; exit 3 = npm did not answer in time.
+      - name: Wait for the version and its proof of origin, then check what the proof says
+        env:
+          SHA512: ${{ needs.publish.outputs.sha512 }}
+          WORKFLOW: .github/workflows/publish.yml
+        run: node scripts/verify-published.mjs
+      - name: Install it from npm into a clean folder and check the signatures
+        run: |
+          set -euo pipefail
           CLEAN="$(mktemp -d)"
+          echo "CLEAN=$CLEAN" >> "$GITHUB_ENV"
           cd "$CLEAN"
           npm init -y >/dev/null
           npm install --no-audit --no-fund --ignore-scripts --prefer-online --userconfig /dev/null "$NAME@$VERSION"
           npm audit signatures
-          node "$GITHUB_WORKSPACE/scripts/smoke-installed.mjs" "$CLEAN/node_modules/$NAME/dist/cli.js" "$VERSION"
+      - name: Installed-package smoke test
+        if: inputs.package == 'instant-nav'
+        run: node scripts/smoke-installed.mjs "$CLEAN/node_modules/$NAME/dist/cli.js" "$VERSION"
