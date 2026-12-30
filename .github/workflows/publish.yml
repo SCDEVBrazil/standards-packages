@@ -6,6 +6,7 @@
 #   pack     installs, tests, builds and packs. No right to publish.
 #   publish  may publish (id-token: write). Installs nothing: it takes the packed file and sends it to npm.
 #   verify   waits for npm, checks the proof of origin and installs the package as an adopter does. No right to publish.
+# What this does not stop: a poisoned build tool can still change the code in dist/ while it is built.
 # If only `verify` failed, the package IS published: use "Re-run failed jobs", which does not publish again.
 #
 # npm is not installed separately: this exact Node brings npm 11.21.3 (trusted publishing needs 11.5.1 or newer).
@@ -31,6 +32,8 @@ defaults:
     shell: bash
 jobs:
   pack:
+    # Publish only what is merged. From another branch this job is skipped, and the two jobs that need it as well.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
