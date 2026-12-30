@@ -10,6 +10,8 @@ export interface RuleContext {
   parsed: Map<string, ParsedFile>;
   /** The parsed next.config, when one exists. */
   nextConfig: ParsedFile | null;
+  /** The project's own files that next.config imports, directly or through one another. */
+  nextConfigImports: ParsedFile[];
 }
 
 export type Rule = (ctx: RuleContext) => Finding[];

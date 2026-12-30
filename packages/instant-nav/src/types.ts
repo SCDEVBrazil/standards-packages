@@ -10,6 +10,7 @@ export type RuleId =
   | 'PRIVATE_CACHE_AS_SHELL'
   | 'SEGMENT_CONFIG_INCOMPATIBLE'
   | 'TESTING_API_EXPOSED'
+  | 'SWITCH_MISMATCH'
   | 'FRESHNESS_TTL';
 
 /** One violation. `file` is relative to the project root, with forward slashes. */

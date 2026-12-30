@@ -6,6 +6,7 @@ import { loadingMissing } from './loading-missing';
 import { segmentConfig } from './segment-config';
 import { shell } from './shell';
 import { shellAwaits } from './shell-awaits';
+import { switchMismatch } from './switch-mismatch';
 import { testingApi } from './testing-api';
 
 export type { RuleContext } from './context';
@@ -21,4 +22,5 @@ export const RULES: readonly Rule[] = [
   privateCacheAsShell,
   segmentConfig,
   testingApi,
+  switchMismatch,
 ];

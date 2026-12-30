@@ -12,7 +12,9 @@ export type {
   MeasureConfig,
   MeasureOptions,
   MeasureReport,
+  FirstOpening,
   RouteResult,
   SignInRequest,
 } from './measure/measure';
 export { clerkSignInTicket } from './measure/clerk';
+export type { Arrival } from './measure/arrival';

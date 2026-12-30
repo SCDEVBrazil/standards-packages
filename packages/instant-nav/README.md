@@ -20,6 +20,27 @@ npx instant-nav check
 | `scaffold-loading <route>` | a `loading.tsx` to review                                     | chunk 9    |
 | `stamp-verify`             | vendored reference blocks vs their stamps                     | chunk 9    |
 
+### Reading `measure`
+
+With Cache Components on, Next keeps the last few pages hidden in the browser and shows them again. So a click on a page
+that was open a moment ago is not the same thing as opening it, and each route has two results:
+
+- **first opening** (`firstOpening`): the starting page is loaded anew before every click, so no earlier copy exists.
+  This is what a person waits for on a page they have not opened yet.
+- **return** (`shell`, `content`, `roundTrips`): back and forth between two routes, the same runs as in earlier
+  versions. `arrivals` counts what they really were: a kept page shown again (`return`), a page drawn again
+  (`first`), or `unknown` when the page has no shell element of its own (a marker in the layout tells nothing).
+
+Only what is visible counts: a shell or a skeleton inside a hidden page is ignored. A return shows that no skeleton is
+left, not that the data on the page is new.
+
+### `SWITCH_MISMATCH`
+
+`standards.json` and `next.config` must agree on whether Cache Components are on, because some rules only run when
+`standards.json` says so. The setting is read from the source of `next.config` and of the files it imports by a
+relative path. A value that only exists at run time is exit 3; a config built in a package or behind a path alias is not
+followed and counts as off.
+
 Exit codes: `0` pass · `1` violations · `2` usage · `3` cannot measure (an input is missing or unreadable;
 the message names it).
 
