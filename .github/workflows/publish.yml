@@ -88,7 +88,8 @@ jobs:
           name: packed
           path: ${{ runner.temp }}/packed
       # The first job ran code of others, so its file is not trusted blindly: its package.json (name, version,
-      # dependencies, scripts) must be the one of this commit, byte for byte.
+      # dependencies, scripts) must be the one of this commit, byte for byte, and beside it there may be only dist/,
+      # LICENSE and README.md. A binding.gyp, for example, would make npm run an install script nobody wrote down.
       - name: Check the packed file and the npm version
         id: check
         run: |
@@ -97,6 +98,10 @@ jobs:
           files=("$RUNNER_TEMP"/packed/*)
           [ "${#files[@]}" = 1 ] && [ -f "${files[0]}" ] || { echo "::error::expected one packed file"; exit 1; }
           mv "${files[0]}" "$RUNNER_TEMP/package.tgz"
+          list="$(tar -tzf "$RUNNER_TEMP/package.tgz")"
+          if grep -vE '^package/(package\.json|LICENSE|README\.md|dist/[A-Za-z0-9._/-]+)$' <<<"$list" || grep -F '..' <<<"$list"; then
+            echo "::error::the packed file holds something unexpected"; exit 1
+          fi
           tar -xOzf "$RUNNER_TEMP/package.tgz" package/package.json | cmp - "packages/$PACKAGE/package.json"
           echo "sha512=$(sha512sum "$RUNNER_TEMP/package.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Publish
