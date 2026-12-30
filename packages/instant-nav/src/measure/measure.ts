@@ -3,6 +3,14 @@ import { join } from 'node:path';
 import { CannotMeasure, EXIT, type ExitCode } from '../exit-codes';
 import { AREA } from '../types';
 import { clerkSignInTicket } from './clerk';
+import {
+  classify,
+  noteShells,
+  remember,
+  shellVisible,
+  skeletonsGone,
+  type Arrival,
+} from './arrival';
 import { summarize } from './stats';
 
 /** `areas["perf-instant-nav"].measure` in standards.json: what to click and what "shell" and "content" mean. */
@@ -54,10 +62,30 @@ export function allowedDuringSignIn(req: SignInRequest, signInPath: string): boo
   return req.method === 'POST' && onSignIn && Boolean(req.headers['next-action']);
 }
 
+/** A route opened from a freshly loaded page, so no earlier copy of it can exist in the browser. */
+export interface FirstOpening {
+  shell: ReturnType<typeof summarize>;
+  content: ReturnType<typeof summarize>;
+  roundTrips: number | null;
+  redirected: number;
+  hardNavigations: number;
+}
+
 export interface RouteResult {
   route: string;
-  /** First visit to the route: cold (code split loaded, no prefetch yet). Kept apart (SPEC P1.3). */
-  cold: { shellMs: number; contentMs: number } | null;
+  /**
+   * The first measured click on the route, kept apart (SPEC P1.3). `arrival` says whether it really was a first
+   * opening: a route that was already shown on the way to measuring another one can come back as a kept page.
+   */
+  cold: { shellMs: number; contentMs: number; arrival: Arrival } | null;
+  /** The route opened for the first time in a document, `runs` times: what a person waits for on a new page. */
+  firstOpening: FirstOpening;
+  /**
+   * What the warm runs below really were. With Cache Components on, Next keeps the last pages hidden and shows them
+   * again, so going back and forth between two routes times a return, not an opening.
+   */
+  arrivals: Record<Arrival, number>;
+  /** Warm runs, back and forth between two routes, as in every earlier version (comparable with older reports). */
   shell: ReturnType<typeof summarize>;
   content: ReturnType<typeof summarize>;
   /** RSC requests per warm navigation (median), i.e. round trips the click cost. */
@@ -200,7 +228,7 @@ export async function measure(cfg: MeasureConfig, opts: MeasureOptions): Promise
     } else {
       await page.goto(`${opts.base}${cfg.routes[0]}`, { waitUntil: 'domcontentloaded' });
     }
-    await page.waitForSelector(cfg.navSelector, { timeout }).catch(() => {
+    await page.waitForSelector(`${cfg.navSelector} >> visible=true`, { timeout }).catch(() => {
       throw new CannotMeasure(
         `navSelector ${cfg.navSelector} never appeared on ${page.url()} — signed out, or the selector is wrong`
       );
@@ -208,70 +236,110 @@ export async function measure(cfg: MeasureConfig, opts: MeasureOptions): Promise
     assertNoWrites();
 
     const click = async (href: string): Promise<void> => {
-      await page.click(`${cfg.navSelector} a[href="${href}"]`, { timeout }).catch(() => {
-        throw new CannotMeasure(`no link a[href="${href}"] inside ${cfg.navSelector}`);
-      });
+      await page
+        .click(`${cfg.navSelector} a[href="${href}"] >> visible=true`, { timeout })
+        .catch(() => {
+          throw new CannotMeasure(`no link a[href="${href}"] inside ${cfg.navSelector}`);
+        });
     };
+    /** Until the prefetch has landed (measured: a 250 ms wait timed the cold path as steady state). */
+    const settle = async (): Promise<void> => {
+      await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      // Hidden pages do not count, here and below: only what a person can see.
+      await page
+        .waitForFunction(skeletonsGone, cfg.skeletonSelector, { timeout: 5_000 })
+        .catch(() => {});
+    };
+    type Timed = { s: number; c: number; trips: number; soft: boolean; arrival: Arrival };
+    /** One timed click on `route` from the page that is open now; null when it ended somewhere else (a 307). */
+    const timedClick = async (route: string): Promise<Timed | null> => {
+      rsc = 0;
+      // A marker on the current document: still there on arrival ⇒ a soft navigation; gone ⇒ the browser loaded
+      // a whole new page (the link is not a Next <Link>, or the app forced it). Timed on Node's clock, because
+      // the page's own performance.now() restarts on a full load (measured: a -835 ms "result").
+      await page.evaluate(() => {
+        (window as unknown as { __instantNav?: number }).__instantNav = 1;
+      });
+      await page.evaluate(noteShells, cfg.shellSelector);
+      const t0 = performance.now();
+      // Any navigation of the main frame, soft (history) or full: a redirect may land back where it came from, so
+      // "wait until the URL changes" could hang for the whole timeout (measured: 72 s for 4 runs).
+      const navigated = page
+        .waitForEvent('framenavigated', { predicate: (f) => f === page.mainFrame(), timeout })
+        .catch(() => {});
+      await click(route);
+      await navigated;
+      await page.waitForURL((u) => u.pathname === route, { timeout: 1_000 }).catch(() => {});
+      if (new URL(page.url()).pathname !== route) return null;
+      await page.waitForFunction(shellVisible, [cfg.shellSelector, cfg.skeletonSelector], {
+        timeout,
+      });
+      const s = Math.round(performance.now() - t0);
+      await page.waitForFunction(skeletonsGone, cfg.skeletonSelector, { timeout });
+      const c = Math.round(performance.now() - t0);
+      const trips = rsc;
+      assertNoWrites();
+      const soft = await page.evaluate(
+        () => (window as unknown as { __instantNav?: number }).__instantNav === 1
+      );
+      const arrival = await page.evaluate(classify, [cfg.shellSelector, route] as const);
+      await page.evaluate(remember, [cfg.shellSelector, route] as const);
+      return { s, c, trips, soft, arrival };
+    };
+    // The page that is open now can come back as a kept one, so it is marked like every other.
+    await settle();
+    await page.evaluate(remember, [cfg.shellSelector, new URL(page.url()).pathname] as const);
     for (const route of cfg.routes) {
       const from = route === cfg.routes[0] ? cfg.routes[1]! : cfg.routes[0]!;
-      const shell: number[] = [];
-      const content: number[] = [];
-      const trips: number[] = [];
+      const warm: Timed[] = [];
       let cold: RouteResult['cold'] = null;
       let redirected = 0;
       let hardNavigations = 0;
       for (let i = 0; i <= opts.runs; i++) {
         await click(from);
         await page.waitForURL((u) => u.pathname === from, { timeout }).catch(() => {});
-        // Settle until the prefetch has landed (the WMS lesson: a 250 ms wait measured the cold path as steady state).
-        await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(400);
-        rsc = 0;
-        // A marker on the current document: still there on arrival ⇒ a soft navigation; gone ⇒ the browser loaded
-        // a whole new page (the link is not a Next <Link>, or the app forced it). Timed on Node's clock, because
-        // the page's own performance.now() restarts on a full load (measured: a -835 ms "result").
-        await page.evaluate(() => {
-          (window as unknown as { __instantNav?: number }).__instantNav = 1;
-        });
-        const t0 = performance.now();
-        // Any navigation of the main frame, soft (history) or full: a redirect may land back on `from`, so
-        // "wait until the URL changes" could hang for the whole timeout (measured: 72 s for 4 runs).
-        const navigated = page
-          .waitForEvent('framenavigated', { predicate: (f) => f === page.mainFrame(), timeout })
-          .catch(() => {});
-        await click(route);
-        await navigated;
-        await page.waitForURL((u) => u.pathname === route, { timeout: 1_000 }).catch(() => {});
-        if (new URL(page.url()).pathname !== route) {
-          redirected++; // ended somewhere else (a 307): excluded, never timed
+        await settle();
+        await page.evaluate(remember, [cfg.shellSelector, from] as const);
+        const r = await timedClick(route);
+        if (!r) {
+          redirected++; // excluded, never timed
           continue;
         }
-        await page.waitForSelector(`${cfg.shellSelector}, ${cfg.skeletonSelector}`, { timeout });
-        const s = Math.round(performance.now() - t0);
-        await page.waitForFunction(
-          (sel) => document.querySelectorAll(sel).length === 0,
-          cfg.skeletonSelector,
-          { timeout }
-        );
-        const c = Math.round(performance.now() - t0);
-        assertNoWrites();
-        const soft = await page.evaluate(
-          () => (window as unknown as { __instantNav?: number }).__instantNav === 1
-        );
-        if (!soft) hardNavigations++;
-        if (i === 0) cold = { shellMs: s, contentMs: c };
-        else {
-          shell.push(s);
-          content.push(c);
-          trips.push(rsc);
-        }
+        if (!r.soft) hardNavigations++;
+        if (i === 0) cold = { shellMs: r.s, contentMs: r.c, arrival: r.arrival };
+        else warm.push(r);
       }
+      // First openings: a full page load of `from` before each click empties what the browser kept of earlier pages.
+      const first: Timed[] = [];
+      let firstRedirected = 0;
+      for (let i = 0; i < opts.runs; i++) {
+        await page.goto(`${opts.base}${from}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(`${cfg.navSelector} >> visible=true`, { timeout }).catch(() => {
+          throw new CannotMeasure(
+            `navSelector ${cfg.navSelector} never appeared on ${from} after a full page load`
+          );
+        });
+        await settle();
+        const r = await timedClick(route);
+        if (r) first.push(r);
+        else firstRedirected++;
+      }
+      const count = (a: Arrival): number => warm.filter((r) => r.arrival === a).length;
       report.results.push({
         route,
         cold,
-        shell: summarize(shell),
-        content: summarize(content),
-        roundTrips: summarize(trips)?.median ?? null,
+        firstOpening: {
+          shell: summarize(first.map((r) => r.s)),
+          content: summarize(first.map((r) => r.c)),
+          roundTrips: summarize(first.map((r) => r.trips))?.median ?? null,
+          redirected: firstRedirected,
+          hardNavigations: first.filter((r) => !r.soft).length,
+        },
+        arrivals: { first: count('first'), return: count('return'), unknown: count('unknown') },
+        shell: summarize(warm.map((r) => r.s)),
+        content: summarize(warm.map((r) => r.c)),
+        roundTrips: summarize(warm.map((r) => r.trips))?.median ?? null,
         redirected,
         hardNavigations,
       });
@@ -283,17 +351,39 @@ export async function measure(cfg: MeasureConfig, opts: MeasureOptions): Promise
   }
 }
 
-/** One readable line per route: shell and content are always two numbers, never one. */
+/** Per route, a first opening and a return, each with shell and content: never one number for both. */
 export function renderMeasure(r: MeasureReport): string {
   const ms = (x: { median: number; min: number; max: number } | null) =>
     x ? `${String(x.median).padStart(5)} ms (${x.min}–${x.max})` : '   n/a';
-  const lines = r.results.map(
-    (x) =>
-      `  ${x.route.padEnd(28)} shell ${ms(x.shell)}   content ${ms(x.content)}   trips ${x.roundTrips ?? 'n/a'}` +
-      `${x.cold ? `   cold ${x.cold.shellMs}/${x.cold.contentMs} ms` : ''}${x.redirected ? `   ${x.redirected} redirected (excluded)` : ''}` +
-      (x.hardNavigations ? `   ${x.hardNavigations} FULL page loads (not soft navigations)` : '')
-  );
-  return [`measure "${r.label}" on ${r.base} — ${r.runs} warm runs per route`, ...lines].join('\n');
+  const extra = (x: { redirected: number; hardNavigations: number }) =>
+    (x.redirected ? `   ${x.redirected} redirected (excluded)` : '') +
+    (x.hardNavigations ? `   ${x.hardNavigations} FULL page loads (not soft navigations)` : '');
+  const kind = (a: Arrival) =>
+    a === 'return' ? ' (a return)' : a === 'unknown' ? ' (cannot tell first from return)' : '';
+  const lines = r.results.flatMap((x) => {
+    const n = x.arrivals;
+    const warm =
+      [
+        n.return ? `${n.return} kept pages shown again` : '',
+        n.first ? `${n.first} drawn again` : '',
+        n.unknown ? `${n.unknown} cannot tell (no shell marker of its own on the page)` : '',
+      ]
+        .filter(Boolean)
+        .join(', ') || 'none timed';
+    const f = x.firstOpening;
+    return [
+      `  ${x.route}`,
+      `    first opening  shell ${ms(f.shell)}   content ${ms(f.content)}   trips ${f.roundTrips ?? 'n/a'}${extra(f)}`,
+      `    return         shell ${ms(x.shell)}   content ${ms(x.content)}   trips ${x.roundTrips ?? 'n/a'}   [${warm}]${extra(x)}`,
+      ...(x.cold
+        ? [`    first click    ${x.cold.shellMs}/${x.cold.contentMs} ms${kind(x.cold.arrival)}`]
+        : []),
+    ];
+  });
+  return [
+    `measure "${r.label}" on ${r.base} — ${r.runs} runs of each kind per route`,
+    ...lines,
+  ].join('\n');
 }
 
 const value = (args: string[], name: string): string | undefined => {

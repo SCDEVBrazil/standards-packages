@@ -8,6 +8,8 @@ export interface ProjectSpec {
   /** areas["perf-instant-nav"] overrides */
   area?: Record<string, unknown>;
   next?: string;
+  /** false ⇒ a project with the switch on gets no next.config that agrees with it */
+  matchingConfig?: boolean;
   /** false ⇒ no standards.json at all */
   standards?: boolean;
 }
@@ -52,6 +54,12 @@ export function makeProject(spec: ProjectSpec): { root: string; done: () => void
       })
     );
   }
+  // A switched-on app has it on in next.config as well, or SWITCH_MISMATCH fires beside the rule under test.
+  if (spec.area?.switch === true && spec.matchingConfig !== false)
+    write(
+      'next.config.ts',
+      "import { withInstantNav } from '@scdevbrazil/instant-nav';\nexport default withInstantNav({}, { switch: true });\n"
+    );
   for (const [rel, text] of Object.entries(spec.files)) write(rel, text);
   return { root, done: () => rmSync(root, { recursive: true, force: true }) };
 }

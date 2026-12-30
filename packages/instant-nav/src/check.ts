@@ -12,6 +12,7 @@ import { loadConfig } from './config';
 import { CannotMeasure, EXIT, type ExitCode } from './exit-codes';
 import { RULES, type RuleContext } from './rules';
 import { parseFile, type ParsedFile } from './scan/ast';
+import { relativeImports } from './scan/imports';
 import { freshness, unstableCacheAudit } from './rules/freshness';
 import { waterfalls } from './rules/waterfall';
 import { findRoutes, findSourceFiles, findSpecs } from './scan/routes';
@@ -81,14 +82,16 @@ export function scan(root: string, override?: AreaConfig['mode']): Scan {
   const parsed = new Map<string, ParsedFile>();
   for (const f of [...routes.pages, ...routes.layouts, ...routes.defaults, ...routes.loadings])
     parsed.set(f, parseFile(root, f));
-  const cfgFile = ['next.config.ts', 'next.config.mjs', 'next.config.js'].find((f) =>
+  const cfgFile = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts'].find((f) =>
     existsSync(join(root, f))
   );
+  const nextConfig = cfgFile ? parseFile(root, cfgFile) : null;
   const ctx: RuleContext = {
     config,
     routes,
     parsed,
-    nextConfig: cfgFile ? parseFile(root, cfgFile) : null,
+    nextConfig,
+    nextConfigImports: nextConfig ? relativeImports(root, nextConfig) : [],
   };
   // Source files beyond the route files: parsed once, reused (a route file is not parsed twice).
   const code = findSourceFiles(root, routes.appDir).map((f) => parsed.get(f) ?? parseFile(root, f));
